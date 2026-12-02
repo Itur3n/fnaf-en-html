@@ -275,12 +275,47 @@
             }
         }
 
+        const cacheName = 'fnaf-assets-v2-' + location.pathname.split('/').filter(Boolean)[0];
+        const cacheManifestKey = new URL('__fnaf_cache_manifest__', location.href).href;
+
+        async function restoreCachedAssets() {
+            if (!('caches' in window)) return false;
+            try {
+                const cache = await caches.open(cacheName);
+                const manifestResponse = await cache.match(cacheManifestKey);
+                if (!manifestResponse) return false;
+
+                const manifest = await manifestResponse.json();
+                if (!Array.isArray(manifest.files) || !manifest.files.length) return false;
+
+                updateProgress('RESTORING LOCAL ARCHIVE...', 15);
+                for (let i = 0; i < manifest.files.length; i++) {
+                    const name = manifest.files[i];
+                    const key = new URL('__fnaf_cached_asset__/' + encodeURIComponent(name), location.href).href;
+                    const response = await cache.match(key);
+                    if (!response) {
+                        map.forEach(url => URL.revokeObjectURL(url));
+                        map.clear();
+                        await caches.delete(cacheName);
+                        return false;
+                    }
+                    map.set(name, URL.createObjectURL(await response.blob()));
+                    updateProgress('RESTORING LOCAL ARCHIVE...', Math.floor(((i + 1) / manifest.files.length) * 45) + 15);
+                }
+                return true;
+            } catch (error) {
+                console.warn('Local asset cache unavailable; using network loading.', error);
+                map.forEach(url => URL.revokeObjectURL(url));
+                map.clear();
+                return false;
+            }
+        }
+
         async function extract() {
             if (!window.JSZip) throw new Error("The ZIP library could not be loaded.");
             const response = await fetch("resources.zip");
             if (!response.ok) throw new Error("The resources archive could not be downloaded.");
 
-            // Read the merged archive once instead of retaining a second chunks array.
             const arrayBuffer = await response.arrayBuffer();
             updateProgress('RETURNING GEARS...', 50);
             const zip = await JSZip.loadAsync(arrayBuffer);
@@ -288,21 +323,54 @@
             const totalFiles = files.length;
             if (!totalFiles) throw new Error("The resources archive is empty.");
 
+            let assetCache = null;
+            const cacheWrites = [];
+            try {
+                if ('caches' in window) {
+                    assetCache = await caches.open(cacheName);
+                    await assetCache.delete(cacheManifestKey);
+                }
+            } catch (error) {
+                assetCache = null;
+                console.warn('Could not prepare local asset cache.', error);
+            }
+
             for (let i = 0; i < totalFiles; i++) {
-                const file = zip.files[files[i]];
-                const blob = await file.async("blob");
-                const url = URL.createObjectURL(blob);
-                map.set(files[i], url);
+                const name = files[i];
+                const blob = await zip.files[name].async("blob");
+                map.set(name, URL.createObjectURL(blob));
+                if (assetCache) {
+                    const key = new URL('__fnaf_cached_asset__/' + encodeURIComponent(name), location.href).href;
+                    cacheWrites.push(assetCache.put(key, new Response(blob)));
+                }
                 updateProgress('BOOTING UP ARCHIVE...', Math.floor(((i + 1) / totalFiles / 2) * 100 + 50));
+            }
+
+            if (assetCache) {
+                const results = await Promise.allSettled(cacheWrites);
+                if (results.every(result => result.status === 'fulfilled')) {
+                    try {
+                        await assetCache.put(cacheManifestKey, new Response(JSON.stringify({ files })));
+                        updateProgress('SAVING LOCAL ARCHIVE...', 99);
+                    } catch (error) {
+                        await caches.delete(cacheName);
+                        console.warn('Could not finish saving the local archive.', error);
+                    }
+                } else {
+                    await caches.delete(cacheName);
+                    console.warn('Local asset cache quota reached; this visit will use normal loading.');
+                }
             }
         }
 
         async function wedone(resourcesUrl) {
-            try {
-                await extract();
-            } finally {
-                // The merged ZIP is no longer needed once JSZip has read it.
-                URL.revokeObjectURL(resourcesUrl);
+            if (resourcesUrl) {
+                try {
+                    await extract();
+                } finally {
+                    // The merged ZIP is no longer needed once JSZip has read it.
+                    URL.revokeObjectURL(resourcesUrl);
+                }
             }
             await intercept();
 
@@ -381,21 +449,28 @@
             }
             return parts;
         }
-        Promise.all([
-            mergeFiles(getParts("src/resources.zip", 1, parts))
-        ]).then(async ([resources]) => {
-            window.fetch = async function (url, ...args) {
-                if (typeof url === "string" && url.endsWith("resources.zip")) {
-                    return originalFetch(resources, ...args);
+        (async () => {
+            try {
+                if (await restoreCachedAssets()) {
+                    updateProgress('LOCAL ARCHIVE READY...', 65);
+                    await wedone(null);
+                    return;
                 }
-                return originalFetch(url, ...args);
-            };
-            await wedone(resources);
-        }).catch(error => {
-            const stage = document.getElementById('stage');
-            if (stage) stage.textContent = "ERROR: " + error.message;
-            document.title = "ERROR // " + gametitle;
-        });
+
+                const resources = await mergeFiles(getParts("src/resources.zip", 1, parts));
+                window.fetch = async function (url, ...args) {
+                    if (typeof url === "string" && url.endsWith("resources.zip")) {
+                        return originalFetch(resources, ...args);
+                    }
+                    return originalFetch(url, ...args);
+                };
+                await wedone(resources);
+            } catch (error) {
+                const stage = document.getElementById('stage');
+                if (stage) stage.textContent = "ERROR: " + error.message;
+                document.title = "ERROR // " + gametitle;
+            }
+        })();
     };
 </script>
 </html>
