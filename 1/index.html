@@ -301,8 +301,13 @@
             if (assetCache) {
                 const results = await Promise.allSettled(cacheWrites);
                 if (results.every(result => result.status === 'fulfilled')) {
-                    await assetCache.put(cacheManifestKey, new Response(JSON.stringify({ files })));
-                    updateProgress('SAVING LOCAL ARCHIVE...', 99);
+                    try {
+                        await assetCache.put(cacheManifestKey, new Response(JSON.stringify({ files })));
+                        updateProgress('SAVING LOCAL ARCHIVE...', 99);
+                    } catch (error) {
+                        await caches.delete(cacheName);
+                        console.warn('Could not finish saving the local archive.', error);
+                    }
                 } else {
                     await caches.delete(cacheName);
                     console.warn('Local asset cache quota reached; this visit will use normal loading.');
