@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Five Nights at Freddy's 2</title>
     <link rel="icon" href="favicon.ico" />
     <style>
@@ -75,10 +75,6 @@
         canvas {
             display: none;
             user-select: none;
-            max-width: min(100vw, 1280px);
-            max-height: min(100vh, 720px);
-            width: auto;
-            height: auto;
         }
 
         #title {
@@ -126,51 +122,6 @@
         .loader h2 {
             margin: 1vh 0;
             font-size: 1.4vw;
-        }
-    
-        /* Mobile display: preserve the original game canvas and its aspect ratio. */
-        @media (max-width: 700px), (pointer: coarse) {
-            html, body {
-                width: 100%;
-                height: 100%;
-                min-height: 100%;
-                overflow: hidden;
-            }
-            body {
-                height: 100dvh;
-                min-height: 100dvh;
-                padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-            }
-            canvas {
-                max-width: min(100vw, 1280px);
-                max-height: min(100dvh, 720px);
-                width: auto;
-                height: auto;
-                touch-action: none;
-            }
-            .selection { min-height: 100dvh; }
-            #title {
-                top: 7vh;
-                left: 5vw;
-                height: 15vh;
-                max-width: 55vw;
-                object-fit: contain;
-            }
-            #animatronic {
-                top: 5vh;
-                right: -8vw;
-                height: 75vh;
-                max-width: 65vw;
-                object-fit: contain;
-            }
-            .loader {
-                bottom: max(10vh, calc(env(safe-area-inset-bottom) + 24px));
-                width: 90vw;
-            }
-            .loader h1 { font-size: clamp(28px, 9vw, 54px); }
-            .loader h2 { font-size: clamp(11px, 3vw, 16px); }
-            .glitch, .vignette { height: 100dvh; }
-            .launcher-text img { width: min(65vw, 320px) !important; }
         }
     </style>
 </head>
@@ -225,9 +176,9 @@
 
         function updateProgress(text, percent) {
             document.title = percent + '% ' + gametitle
-            document.getElementById('percentage').textContent = percent + '%';
+            document.getElementById('percentage').innerHTML = percent + '%';
             document.getElementById('bar').style.width = percent + '%';
-            document.getElementById('stage').textContent = text;
+            document.getElementById('stage').innerHTML = text;
         }
 
         async function intercept() {
@@ -276,17 +227,26 @@
         }
 
         async function extract() {
-            if (!window.JSZip) throw new Error("The ZIP library could not be loaded.");
-            const response = await fetch("resources.zip");
-            if (!response.ok) throw new Error("The resources archive could not be downloaded.");
+            const res = await fetch("resources.zip");
 
-            // Read the merged archive once instead of retaining a second chunks array.
-            const arrayBuffer = await response.arrayBuffer();
-            updateProgress('RETURNING GEARS...', 50);
+            const contentLength = res.headers.get("Content-Length");
+            const total = parseInt(contentLength, 10);
+            const reader = res.body.getReader();
+            let loaded = 0;
+            const chunks = [];
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                chunks.push(value);
+                loaded += value.length;
+                updateProgress('RETURNING GEARS...', Math.floor((loaded / total / 2) * 100));
+            }
+
+            const arrayBuffer = await new Blob(chunks).arrayBuffer();
             const zip = await JSZip.loadAsync(arrayBuffer);
             const files = Object.keys(zip.files).filter(name => !zip.files[name].dir);
             const totalFiles = files.length;
-            if (!totalFiles) throw new Error("The resources archive is empty.");
 
             for (let i = 0; i < totalFiles; i++) {
                 const file = zip.files[files[i]];
@@ -297,30 +257,18 @@
             }
         }
 
-        async function wedone(resourcesUrl) {
-            try {
-                await extract();
-            } finally {
-                // The merged ZIP is no longer needed once JSZip has read it.
-                URL.revokeObjectURL(resourcesUrl);
-            }
+        async function wedone() {
+            await extract();
             await intercept();
 
             const script = document.createElement('script');
             script.src = 'src/Runtime.js';
             script.onload = () => {
-                try {
-                    new Runtime("MMFCanvas", runtimecanvas);
-                    document.getElementById('MMFCanvas').style.display = 'block';
-                    document.getElementById('selection').style.display = 'none';
-                    document.title = gametitle;
-                } catch (error) {
-                    document.getElementById('stage').textContent = "ERROR: " + error.message;
-                }
+                new Runtime("MMFCanvas", runtimecanvas);
             };
-            script.onerror = () => {
-                document.getElementById('stage').textContent = "ERROR: Runtime.js could not be loaded.";
-            };
+            document.getElementById('MMFCanvas').style.display = 'block';
+            document.getElementById('selection').style.display = 'none';
+            document.title = gametitle;
             document.head.appendChild(script);
         }
 
@@ -328,49 +276,39 @@
 
         function mergeFiles(fileParts) {
             return new Promise((resolve, reject) => {
-                const buffers = [];
-
-                async function fetchParts() {
-                    try {
-                        // Descarga hasta cuatro fragmentos a la vez sin cambiar su orden.
-                        // Esto reduce la espera de red y limita el uso de memoria.
-                        const workerCount = Math.min(4, fileParts.length);
-                        let nextPart = 0;
-                        let completedParts = 0;
-
-                        async function worker() {
-                            while (true) {
-                                const index = nextPart++;
-                                if (index >= fileParts.length) return;
-
-                                const response = await fetch(fileParts[index]);
-                                if (!response.ok) {
-                                    throw new Error("Missing part: " + fileParts[index]);
-                                }
-
-                                buffers[index] = await response.arrayBuffer();
-                                completedParts++;
-                                updateProgress(
-                                    'LOCATING ARCHIVE...',
-                                    Math.floor((completedParts / fileParts.length / 2) * 100)
-                                );
-                            }
+                let buffers = [];
+                let totalSize = 0;
+                let loadedSize = 0;
+                Promise.all(fileParts.map(part =>
+                    fetch(part, { method: 'HEAD' }).then(res => {
+                        try {
+                            if (!res.ok) throw new Error("Missing part: " + part);
+                            return parseInt(res.headers.get("Content-Length") || "0", 10);
+                        } catch (error) { document.getElementById('stage').innerHTML = "ERROR: MISSING FILE(S)..." }
+                    })
+                )).then(sizes => {
+                    totalSize = sizes.reduce((a, b) => a + b, 0);
+                    function fetchPart(index) {
+                        if (index >= fileParts.length) {
+                            let mergedBlob = new Blob(buffers);
+                            let mergedFileUrl = URL.createObjectURL(mergedBlob);
+                            resolve(mergedFileUrl);
+                            return;
                         }
 
-                        await Promise.all(
-                            Array.from({ length: workerCount }, () => worker())
-                        );
-
-                        const mergedBlob = new Blob(buffers);
-                        buffers.length = 0;
-                        resolve(URL.createObjectURL(mergedBlob));
-                    } catch (error) {
-                        document.getElementById('stage').textContent = "ERROR: " + error.message;
-                        reject(error);
+                        fetch(fileParts[index]).then((response) => {
+                            if (!response.ok) throw new Error("Missing part: " + fileParts[index]);
+                            return response.arrayBuffer();
+                        }).then((data) => {
+                            buffers.push(data);
+                            loadedSize += data.byteLength;
+                            updateProgress('LOCATING ARCHIVE...', Math.floor((loadedSize / totalSize / 2) * 100));
+                            fetchPart(index + 1);
+                        }).catch(reject);
                     }
-                }
 
-                fetchParts();
+                    fetchPart(0);
+                }).catch(reject);
             });
         }
 
@@ -383,18 +321,15 @@
         }
         Promise.all([
             mergeFiles(getParts("src/resources.zip", 1, parts))
-        ]).then(async ([resources]) => {
+        ]).then(([resources]) => {
             window.fetch = async function (url, ...args) {
-                if (typeof url === "string" && url.endsWith("resources.zip")) {
+                if (url.endsWith("resources.zip")) {
                     return originalFetch(resources, ...args);
+                } else {
+                    return originalFetch(url, ...args);
                 }
-                return originalFetch(url, ...args);
             };
-            await wedone(resources);
-        }).catch(error => {
-            const stage = document.getElementById('stage');
-            if (stage) stage.textContent = "ERROR: " + error.message;
-            document.title = "ERROR // " + gametitle;
+            wedone();
         });
     };
 </script>
